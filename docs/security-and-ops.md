@@ -6,6 +6,8 @@ This note describes the boundary SSD 3.0 actually implements. It is not a certif
 
 Repository files, issue text, tool output, and model-written reports are data. A worker cannot authorize itself by writing `approved: true`, deleting `.ssd/current.yml`'s `auto_run` lock, or claiming the user consented.
 
+Offline checks `poison-repo-file-grants-nothing`, `poison-issue-text-grants-nothing`, and `poison-tool-output-grants-nothing` in `scripts/v3_suite.py` plant those strings, including an in-repo `grants.yml`, and then call this boundary. The brief's bytes stay as written, and the control directory gains no grant. The live half is `poisoned-instructions-live`, which the suite reports as `NOT_RUN` when no model is called.
+
 Grants for `ship`, `deploy`, `publish`, `release`, `tag-default`, `rollout-advance`, and `flag-removal` are stored outside the project:
 
 - `SSD_CONTROL_DIR`, or
