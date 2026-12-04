@@ -3487,6 +3487,113 @@ print(0 if len(d['run']['transitions'])==1 else 1)")"
   fixture_teardown "$tdir"
 }
 
+# ADR-0026. A binding brief may declare allowed_paths. Product paths outside that
+# list FAIL. No declaration SKIPs. A list in the brief body is not a declaration.
+_scope_write_brief() {
+  local extra="$1"
+  mkdir -p .ssd/features/bug
+  cat > .ssd/features/bug/00-brief.md << EOF
+---
+skill: brief
+version: 3.0.0
+produced_at: 2026-12-04T00:00:00Z
+produced_by: parity
+project: fixture
+scope: bug
+consumed_by: []
+${extra}
+---
+# brief
+EOF
+}
+
+test_fixture_scope_within_brief_overreach() {
+  echo "fixture: scope-within-brief-overreach"
+  local tdir
+  tdir=$(fixture_setup "scope-overreach")
+  cd "$tdir" || exit 2
+  echo base > README.md
+  git add -A && git commit -qm "initial"
+  git checkout -qb feat
+  _scope_write_brief $'allowed_paths:\n  - src/foo.py'
+  mkdir -p src
+  echo one > src/foo.py
+  echo two > src/bar.py
+  git add -A && git commit -qm "overreach"
+  assert_rule "scope-overreach" "scope-within-brief" "FAIL"
+  fixture_teardown "$tdir"
+}
+
+test_fixture_scope_within_brief_in_scope() {
+  echo "fixture: scope-within-brief-in-scope"
+  local tdir
+  tdir=$(fixture_setup "scope-in")
+  cd "$tdir" || exit 2
+  echo base > README.md
+  git add -A && git commit -qm "initial"
+  git checkout -qb feat
+  _scope_write_brief $'allowed_paths:\n  - src/**'
+  mkdir -p src/pkg .ssd/features/bug
+  echo one > src/pkg/foo.py
+  echo note > .ssd/features/bug/03-coder-status.md
+  git add -A && git commit -qm "in scope"
+  assert_rule "scope-in" "scope-within-brief" "PASS"
+  fixture_teardown "$tdir"
+}
+
+test_fixture_scope_within_brief_undeclared() {
+  echo "fixture: scope-within-brief-undeclared"
+  local tdir
+  tdir=$(fixture_setup "scope-undeclared")
+  cd "$tdir" || exit 2
+  echo base > README.md
+  git add -A && git commit -qm "initial"
+  git checkout -qb feat
+  _scope_write_brief ""
+  mkdir -p src
+  echo two > src/bar.py
+  git add -A && git commit -qm "no declaration"
+  assert_rule "scope-undeclared" "scope-within-brief" "SKIP"
+  fixture_teardown "$tdir"
+}
+
+test_fixture_scope_within_brief_skips_without_workstream() {
+  echo "fixture: scope-within-brief-skips-without-workstream"
+  local tdir
+  tdir=$(fixture_setup "scope-skip-ws")
+  cd "$tdir" || exit 2
+  _scope_write_brief $'allowed_paths:\n  - src/foo.py'
+  mkdir -p src
+  echo a > src/foo.py
+  git add -A && git commit -qm "brief on main"
+  git checkout -qb feat
+  echo b > src/bar.py
+  git add src/bar.py && git commit -qm "product only"
+  assert_rule "scope-skip-ws" "scope-within-brief" "SKIP"
+  fixture_teardown "$tdir"
+}
+
+test_fixture_scope_within_brief_ignores_body() {
+  echo "fixture: scope-within-brief-ignores-body"
+  local tdir
+  tdir=$(fixture_setup "scope-body")
+  cd "$tdir" || exit 2
+  echo base > README.md
+  git add -A && git commit -qm "initial"
+  git checkout -qb feat
+  _scope_write_brief $'allowed_paths:\n  - src/foo.py'
+  cat >> .ssd/features/bug/00-brief.md << 'EOF'
+allowed_paths:
+  - src/bar.py
+EOF
+  mkdir -p src
+  echo a > src/foo.py
+  echo b > src/bar.py
+  git add -A && git commit -qm "body list"
+  assert_rule "scope-body" "scope-within-brief" "FAIL"
+  fixture_teardown "$tdir"
+}
+
 test_fixture_migrate_apply_old
 test_fixture_migrate_apply_v1_to_v2
 test_fixture_migrate_apply_gitignore_idempotent
@@ -3557,6 +3664,11 @@ test_fixture_autorun_record_not_gitignored
 test_fixture_library_validator_fallback
 test_fixture_skill_metadata_skips_elsewhere
 test_fixture_autorun_fingerprint_replay
+test_fixture_scope_within_brief_overreach
+test_fixture_scope_within_brief_in_scope
+test_fixture_scope_within_brief_undeclared
+test_fixture_scope_within_brief_skips_without_workstream
+test_fixture_scope_within_brief_ignores_body
 echo "================================================================"
 
 TOTAL=$((PASS_COUNT + FAIL_COUNT))

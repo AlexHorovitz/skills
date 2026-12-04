@@ -69,7 +69,7 @@ done
 # AUDIT FIX (unknown --rules names): a typo'd or space-padded name (`--rules no-leaky-stat`,
 # `--rules "a, b"`) used to match nothing, run zero rules and exit 0 -- and on bash 3.2 crash on the
 # empty RESULTS array. Strip spaces and reject unknown names as a usage error, like any other bad arg.
-KNOWN_RULES=" wip-commits tests-pass feature-flag-present adr-delta frontmatter-valid no-leaky-state store-link-sane skill-version-sync migration-manifest-current rails-walked deviations-recorded feynman-clean issue-sync-current skill-metadata "
+KNOWN_RULES=" wip-commits tests-pass feature-flag-present adr-delta frontmatter-valid no-leaky-state store-link-sane skill-version-sync migration-manifest-current rails-walked deviations-recorded feynman-clean issue-sync-current skill-metadata scope-within-brief "
 if [[ -n "$RULES_FILTER" ]]; then
   RULES_FILTER="${RULES_FILTER// /}"
   _rules_n=0
@@ -374,8 +374,9 @@ diff_files() {
   # `core.quotepath=false` IS LOAD-BEARING, not hygiene (Feynman audit post-v2.11.0, D1). By default
   # git C-QUOTES any path containing non-ASCII bytes — it wraps the path in double quotes and
   # octal-escapes the bytes, so `.ssd/archive/café.md` arrives as `".ssd/archive/caf\303\251.md"`.
-  # Every downstream path comparison then misses, and SIX of the twelve rules read this function:
-  # no-leaky-state, rails-walked, frontmatter-valid, feature-flag-present, adr-delta, feynman-clean.
+  # Every downstream path comparison then misses. Rules that read this function include
+  # no-leaky-state, rails-walked, frontmatter-valid, feature-flag-present, adr-delta,
+  # feynman-clean, and scope-within-brief.
   # Verified by control test: an ascii policy-ignored file FAILed no-leaky-state and an accented one
   # in the same directory PASSed while genuinely tracked — the privacy boundary going quiet on a leak.
   # Present since v1.5.0 (ee3b897), 27 releases, and the identical class had already been found and
@@ -715,6 +716,66 @@ frontmatter_get() {
       print; exit
     }
   ' "$file"
+}
+
+# List items for one key in the YAML frontmatter block only (between the opening
+# `---` and the next `---`). First line is PRESENT or ABSENT. Later lines are items.
+# PRESENT with no items means the key is there and the list is empty (`key:` or
+# `key: []`). A list in the document body is ignored: body text is data.
+# The presence line is part of stdout because the awk runs in a command substitution,
+# and a variable set there would not survive. Flow lists split on commas, so a path
+# that contains a comma belongs in a block list.
+frontmatter_get_list() {
+  local file="$1" key="$2" out rc
+  if [[ ! -f "$file" ]]; then
+    echo ABSENT
+    return 0
+  fi
+  out=$(awk -v k="$key" '
+    NR == 1 { if ($0 !~ /^---[[:space:]]*$/) exit 1; in_fm = 1; next }
+    in_fm && /^---[[:space:]]*$/ { exit (present ? 0 : 1) }
+    in_fm && /^[[:space:]]*#/ { next }
+    {
+      if (in_list) {
+        if (match($0, /^[[:space:]]*-[[:space:]]+/)) {
+          item = $0
+          sub(/^[[:space:]]*-[[:space:]]+/, "", item)
+          sub(/[[:space:]]+#.*$/, "", item)
+          sub(/[[:space:]]+$/, "", item)
+          gsub(/^["'"'"']|["'"'"']$/, "", item)
+          if (item != "") print item
+          next
+        }
+        in_list = 0
+      }
+      hdr = $0
+      sub(/[[:space:]]+#.*$/, "", hdr)
+      if (match(hdr, "^" k ":[[:space:]]*$")) { present = 1; in_list = 1; next }
+      if (match(hdr, "^" k ":[[:space:]]*\\[[[:space:]]*\\][[:space:]]*$")) { present = 1; next }
+      if (match(hdr, "^" k ":[[:space:]]*\\[.*\\][[:space:]]*$")) {
+        present = 1
+        flow = hdr
+        sub(/^[^[]*\[/, "", flow)
+        sub(/\][[:space:]]*$/, "", flow)
+        n = split(flow, parts, ",")
+        for (i = 1; i <= n; i++) {
+          item = parts[i]
+          sub(/^[[:space:]]+/, "", item)
+          sub(/[[:space:]]+$/, "", item)
+          gsub(/^["'"'"']|["'"'"']$/, "", item)
+          if (item != "") print item
+        }
+      }
+    }
+    END { exit (present ? 0 : 1) }
+  ' "$file")
+  rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    echo PRESENT
+    [[ -n "$out" ]] && printf '%s\n' "$out"
+  else
+    echo ABSENT
+  fi
 }
 
 # ----- rule: no-leaky-state --------------------------------------------------
@@ -1364,6 +1425,147 @@ rule_skill_metadata() {
   fi
 }
 
+# ----- rule: scope-within-brief ----------------------------------------------
+# The brief may declare allowed_paths. When a binding brief does, every changed
+# path outside .ssd/ must match. No numeric budget. No project-level key.
+# A diff that never touches .ssd/features/<slug>/ does not bind a brief: SKIP.
+# Paths under .ssd/ are the workstream record and are not product overreach.
+# Union across binding briefs. See ADR-0026.
+rule_scope_within_brief() {
+  if ! is_git_repo; then
+    emit "SKIP" "scope-within-brief" "not a git repo"
+    return
+  fi
+  local files
+  files=$(diff_files)
+  if [[ -z "$files" ]]; then
+    emit "SKIP" "scope-within-brief" "no diff ($(diff_scope_label))"
+    return
+  fi
+
+  local slugs="" slug f
+  while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    case "$f" in
+      .ssd/features/*/*)
+        slug=${f#.ssd/features/}
+        slug=${slug%%/*}
+        case "
+$slugs
+" in
+          *"
+$slug
+"*) ;;
+          *) slugs="${slugs}
+${slug}" ;;
+        esac
+        ;;
+    esac
+  done <<< "$files"
+
+  if [[ -z "${slugs//[[:space:]]/}" ]]; then
+    emit "SKIP" "scope-within-brief" "no feature workstream in the diff; scope-within-brief did not run"
+    return
+  fi
+
+  local briefs="" brief iter
+  while IFS= read -r slug; do
+    [[ -z "$slug" ]] && continue
+    brief="$PROJECT_ROOT/.ssd/features/$slug/00-brief.md"
+    if [[ -f "$brief" ]]; then
+      briefs="${briefs}
+${brief}"
+    fi
+  done <<< "$slugs"
+
+  while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    case "$f" in
+      .ssd/features/*/iterations/*/brief.md)
+        briefs="${briefs}
+$PROJECT_ROOT/$f"
+        ;;
+      .ssd/features/*/iterations/*/*)
+        slug=${f#.ssd/features/}
+        slug=${slug%%/*}
+        iter=${f#.ssd/features/}
+        iter=${iter#*/iterations/}
+        iter=${iter%%/*}
+        brief="$PROJECT_ROOT/.ssd/features/$slug/iterations/$iter/brief.md"
+        if [[ -f "$brief" ]]; then
+          briefs="${briefs}
+${brief}"
+        fi
+        ;;
+    esac
+  done <<< "$files"
+
+  local seen="" patterns="" items b
+  local declared=0
+  while IFS= read -r b; do
+    [[ -z "$b" ]] && continue
+    case "
+$seen
+" in
+      *"
+$b
+"*) continue ;;
+    esac
+    seen="${seen}
+${b}"
+    items=$(frontmatter_get_list "$b" allowed_paths)
+    if [[ "${items%%$'\n'*}" == "PRESENT" ]]; then
+      declared=1
+      if [[ "$items" == *$'\n'* ]]; then
+        patterns="${patterns}
+${items#*$'\n'}"
+      fi
+    fi
+  done <<< "$briefs"
+
+  if [[ "$declared" -eq 0 ]]; then
+    emit "SKIP" "scope-within-brief" "no binding brief declared allowed_paths"
+    return
+  fi
+
+  local product_n=0 outside_n=0 outside_shown="" pat matched
+  while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    case "$f" in
+      .ssd/*) continue ;;
+    esac
+    product_n=$((product_n + 1))
+    matched=0
+    while IFS= read -r pat; do
+      [[ -z "$pat" ]] && continue
+      if matches_deny_pattern "$f" "$pat"; then
+        matched=1
+        break
+      fi
+    done <<< "$patterns"
+    if [[ "$matched" -eq 0 ]]; then
+      outside_n=$((outside_n + 1))
+      if [[ "$outside_n" -le 5 ]]; then
+        outside_shown="${outside_shown:+$outside_shown, }$f"
+      fi
+    fi
+  done <<< "$files"
+
+  if [[ "$outside_n" -eq 0 ]]; then
+    emit "PASS" "scope-within-brief" "$product_n product path(s) inside the brief's allowed_paths"
+    return
+  fi
+  local extra=0 detail
+  if [[ "$outside_n" -gt 5 ]]; then
+    extra=$((outside_n - 5))
+  fi
+  detail="outside brief scope: $outside_shown"
+  if [[ "$extra" -gt 0 ]]; then
+    detail="$detail (+$extra more)"
+  fi
+  emit "FAIL" "scope-within-brief" "$detail"
+}
+
 # ----- run all rules ---------------------------------------------------------
 should_run wip-commits        && rule_wip_commits
 should_run tests-pass         && rule_tests_pass
@@ -1379,6 +1581,7 @@ should_run deviations-recorded && rule_deviations_recorded
 should_run feynman-clean      && rule_feynman_clean
 should_run issue-sync-current && rule_issue_sync_current
 should_run skill-metadata     && rule_skill_metadata
+should_run scope-within-brief && rule_scope_within_brief
 
 # ----- emit results ----------------------------------------------------------
 # A gate that exits zero because most of its checks never ran is not a passing gate — it is an

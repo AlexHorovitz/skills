@@ -25,3 +25,8 @@ required:
   project: string
   scope: string
   consumed_by: list
+
+optional:
+  allowed_paths: list
+
+notes: "allowed_paths is an optional gitignore-style list read by scope-within-brief (ADR-0026). Absence means that rule SKIPs. An empty list allows no product path. The list is read from frontmatter only."

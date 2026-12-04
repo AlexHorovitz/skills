@@ -3,6 +3,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "properties": {
+    "allowed_paths": {
+      "type": "array"
+    },
     "consumed_by": {
       "type": "array"
     },
@@ -47,7 +50,8 @@
   "x-ssd-notes": [
     "Generated from methodology/schemas/*.yml. Do not hand-edit.",
     "Nested field shapes (for example finding_counts members) are documented in the skill, not in the authored YAML. They are not dropped; they were never encoded as required top-level types.",
-    "Schema validity is not a gate result and is not authorization."
+    "Schema validity is not a gate result and is not authorization.",
+    "allowed_paths is an optional gitignore-style list read by scope-within-brief (ADR-0026). Absence means that rule SKIPs. An empty list allows no product path. The list is read from frontmatter only."
   ],
   "x-ssd-source": "brief.yml"
 }
